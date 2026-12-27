@@ -1,4 +1,4 @@
-/* INKTRY · paso 13: varios tatuajes y eliminar */
+/* INKTRY · paso 14: seguimiento de mano y antebrazo */
 const video = document.getElementById('preview');
 const welcome = document.getElementById('welcome');
 const hud = document.getElementById('hud');
@@ -252,31 +252,44 @@ btnBefore.addEventListener('pointerdown', () => { overlay.style.opacity = 0; });
 ['pointerup', 'pointerleave', 'pointercancel'].forEach(name =>
   btnBefore.addEventListener(name, () => { overlay.style.opacity = 1; }));
 
-/* ---------- Seguimiento de la piel (el cálculo está en js/flow.js) ---------- */
+/* ---------- Seguimiento ----------
+   Piel: js/flow.js · Mano y antebrazo: js/tracking.js (MediaPipe) */
 const tracker = new window.SkinTracker();
 const frameCanvas = document.createElement('canvas');
 const status = document.getElementById('status');
 const hudTop = document.getElementById('hudTop');
-let following = false;
+const modeButtons = { manual: 'btnManual', skin: 'btnFollow', hand: 'btnHand', arm: 'btnArm' };
+let mode = 'manual';
+let ready = false;  // ¿está cargado MediaPipe?
+let anchor = null;  // última posición conocida de la mano o el brazo
 let lastTime = -1;
 
-function setFollowing(value) {
-  following = value;
+async function setMode(value) {
+  mode = value;
+  anchor = null;
+  ready = false;
   tracker.reset();
-  document.getElementById('btnFollow').classList.toggle('active', value);
-  document.getElementById('btnManual').classList.toggle('active', !value);
-  status.textContent = value ? 'Mueve el brazo despacio' : '';
+  Object.entries(modeButtons).forEach(([name, id]) =>
+    document.getElementById(id).classList.toggle('active', name === value));
+  status.textContent = value === 'skin' ? 'Mueve el brazo despacio' : '';
+  if (value !== 'hand' && value !== 'arm') return;
+
+  status.textContent = 'Cargando… la primera vez tarda';
+  try {
+    await window.BodyTracking.load(value);
+    if (mode !== value) return; // han cambiado de modo mientras cargaba
+    ready = true;
+    status.textContent = value === 'hand' ? 'Enseña la mano' : 'Enseña la mano y el antebrazo';
+  } catch (error) {
+    console.warn(error);
+    if (mode !== value) return;
+    setMode('skin');
+    status.textContent = 'No se pudo cargar. Usando Piel';
+  }
 }
 
-function followSkin() {
-  requestAnimationFrame(followSkin);
-  hudTop.hidden = hud.hidden;
-  if (!following || overlay.hidden || !position || !video.videoWidth) return;
-  if (last) { tracker.reset(); return; }          // mientras arrastras, no seguir
-  if (video.currentTime === lastTime) return;     // todavía no hay imagen nueva
-  lastTime = video.currentTime;
-
-  // Copia del vídeo igual a como se ve en pantalla
+// Copia del vídeo igual a como se ve en pantalla
+function currentFrame() {
   frameCanvas.width = overlay.width;
   frameCanvas.height = overlay.height;
   const g = frameCanvas.getContext('2d');
@@ -285,30 +298,84 @@ function followSkin() {
   const h = video.videoHeight * k;
   if (facing === 'user') { g.translate(overlay.width, 0); g.scale(-1, 1); }
   g.drawImage(video, (overlay.width - w) / 2, (overlay.height - h) / 2, w, h);
+  return frameCanvas;
+}
 
+// Mueve, gira y escala todos los tatuajes a la vez
+function moveAll(move, angle, scale) {
+  position = move(position.x, position.y);
+  followAngle += angle;
+  followScale *= scale;
+  others.forEach(t => {
+    t.position = move(t.position.x, t.position.y);
+    t.followAngle += angle;
+    t.followScale *= scale;
+  });
+}
+
+function followSkin() {
   const radius = Math.max(Number(sizeInput.value) * followScale * 0.9, 60);
-  const result = tracker.update(frameCanvas, position, radius);
+  const result = tracker.update(currentFrame(), position, radius);
   if (result.ok) {
-    position = result.move(position.x, position.y);
-    followAngle += result.angle;
-    followScale *= result.scale;
-    others.forEach(t => { // los demás se mueven igual
-      t.position = result.move(t.position.x, t.position.y);
-      t.followAngle += result.angle;
-      t.followScale *= result.scale;
-    });
+    moveAll(result.move, result.angle, result.scale);
     status.textContent = 'Siguiendo tu piel';
     draw();
   } else if (result.points < 6) {
     status.textContent = 'Acércate o busca más luz';
   }
 }
-followSkin();
 
-document.getElementById('btnFollow').addEventListener('click', () => setFollowing(true));
-document.getElementById('btnManual').addEventListener('click', () => setFollowing(false));
-document.getElementById('btnExit').addEventListener('click', () => setFollowing(false));
-document.getElementById('btnSwitch').addEventListener('click', () => tracker.reset());
+function followBody() {
+  const found = window.BodyTracking.detect(mode, currentFrame());
+  if (!found) {
+    status.textContent = mode === 'hand' ? 'Enseña la mano' : 'Enseña la mano y el antebrazo';
+    return;
+  }
+  status.textContent = mode === 'hand' ? 'Siguiendo tu mano' : 'Siguiendo tu antebrazo';
+  if (!anchor) {
+    // primera vez: coloca el tatuaje seleccionado sobre la mano o el brazo
+    anchor = found;
+    position = { x: found.x, y: found.y };
+    followAngle = found.angle - Number(rotationInput.value) * Math.PI / 180;
+    followScale = found.size * (mode === 'hand' ? 0.75 : 0.36) / Number(sizeInput.value);
+    draw();
+    return;
+  }
+  // suavizado para que no tiemble
+  const old = anchor;
+  const turn = Math.atan2(Math.sin(found.angle - old.angle), Math.cos(found.angle - old.angle));
+  anchor = {
+    x: old.x + (found.x - old.x) * 0.5,
+    y: old.y + (found.y - old.y) * 0.5,
+    angle: old.angle + turn * 0.5,
+    size: old.size + (found.size - old.size) * 0.25
+  };
+  const angle = anchor.angle - old.angle;
+  const scale = anchor.size / old.size;
+  const cos = Math.cos(angle) * scale, sin = Math.sin(angle) * scale;
+  moveAll((x, y) => ({
+    x: anchor.x + cos * (x - old.x) - sin * (y - old.y),
+    y: anchor.y + sin * (x - old.x) + cos * (y - old.y)
+  }), angle, scale);
+  draw();
+}
+
+function followLoop() {
+  requestAnimationFrame(followLoop);
+  hudTop.hidden = hud.hidden;
+  if (mode === 'manual' || overlay.hidden || deleted || !position || !video.videoWidth) return;
+  if (last) { tracker.reset(); return; }          // mientras arrastras, no seguir
+  if (video.currentTime === lastTime) return;     // todavía no hay imagen nueva
+  lastTime = video.currentTime;
+  if (mode === 'skin') followSkin();
+  else if (ready) followBody();
+}
+followLoop();
+
+Object.entries(modeButtons).forEach(([name, id]) =>
+  document.getElementById(id).addEventListener('click', () => setMode(name)));
+document.getElementById('btnExit').addEventListener('click', () => setMode('manual'));
+document.getElementById('btnSwitch').addEventListener('click', () => { tracker.reset(); anchor = null; });
 
 /* ---------- Tus propios diseños ---------- */
 // Se guardan en el propio móvil (localStorage), no se suben a ningún sitio
