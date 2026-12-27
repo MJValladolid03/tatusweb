@@ -1,4 +1,4 @@
-/* INKTRY · paso 11: tus propios diseños */
+/* INKTRY · paso 13: varios tatuajes y eliminar */
 const video = document.getElementById('preview');
 const welcome = document.getElementById('welcome');
 const hud = document.getElementById('hud');
@@ -52,7 +52,9 @@ const overlay = document.getElementById('overlay');
 const ctx = overlay.getContext('2d');
 const sizeInput = document.getElementById('size');
 
-const tattoo = new Image();
+let tattoo = new Image(); // el tatuaje seleccionado
+let others = [];          // los demás tatuajes que has puesto
+let deleted = false;      // true cuando no queda ninguno
 tattoo.onload = draw;
 tattoo.src = 'assets/tattoos/japoneses/sakura.svg';
 
@@ -60,18 +62,24 @@ let position = null; // centro del tatuaje
 let last = null;     // última posición del dedo
 
 function draw() {
-  if (overlay.hidden || !tattoo.complete || !tattoo.naturalWidth) return;
+  if (overlay.hidden) return;
   overlay.width = overlay.clientWidth;
   overlay.height = overlay.clientHeight;
+  others.forEach(t => paint(t.canvas, t.position, t.size * t.followScale, t.rotation * Math.PI / 180 + t.followAngle, t.opacity));
+  if (deleted || !tattoo.complete || !tattoo.naturalWidth) return;
   if (!position) position = { x: overlay.width / 2, y: overlay.height / 2 };
   const width = Number(sizeInput.value) * followScale;
-  const height = width * tattoo.naturalHeight / tattoo.naturalWidth;
+  paint(tinted(), position, width, Number(rotationInput.value) * Math.PI / 180 + followAngle, Number(opacityInput.value));
+}
 
+// Dibuja un tatuaje en el canvas
+function paint(image, center, width, angle, opacity) {
+  const height = width * image.height / image.width;
   ctx.save();
-  ctx.translate(position.x, position.y);                       // ir al centro del tatuaje
-  ctx.rotate(Number(rotationInput.value) * Math.PI / 180 + followAngle); // girar (en radianes)
-  ctx.globalAlpha = Number(opacityInput.value) / 100;
-  ctx.drawImage(tinted(), -width / 2, -height / 2, width, height);
+  ctx.translate(center.x, center.y); // ir al centro del tatuaje
+  ctx.rotate(angle);                 // girar (en radianes)
+  ctx.globalAlpha = opacity / 100;
+  ctx.drawImage(image, -width / 2, -height / 2, width, height);
   ctx.restore();
 }
 
@@ -88,6 +96,7 @@ window.addEventListener('resize', draw);
 
 overlay.addEventListener('pointerdown', event => {
   overlay.setPointerCapture(event.pointerId);
+  selectAt(event); // si tocas otro tatuaje, pasa a ser el seleccionado
   last = { x: event.clientX, y: event.clientY };
 });
 overlay.addEventListener('pointermove', event => {
@@ -116,6 +125,7 @@ function showCategory(categoryId) {
       card.querySelector('button').addEventListener('click', () => {
         grid.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
         card.classList.add('selected');
+        deleted = false;
         tattoo.src = item.src; // al cargar, se vuelve a dibujar solo
       });
       grid.appendChild(card);
@@ -282,6 +292,11 @@ function followSkin() {
     position = result.move(position.x, position.y);
     followAngle += result.angle;
     followScale *= result.scale;
+    others.forEach(t => { // los demás se mueven igual
+      t.position = result.move(t.position.x, t.position.y);
+      t.followAngle += result.angle;
+      t.followScale *= result.scale;
+    });
     status.textContent = 'Siguiendo tu piel';
     draw();
   } else if (result.points < 6) {
@@ -337,6 +352,7 @@ function prepareDesign(image) {
 }
 
 function useDesign(src) {
+  deleted = false;
   tattoo.src = src;
   setColor('original');
 }
@@ -383,4 +399,72 @@ document.getElementById('fileDesign').addEventListener('change', event => {
   };
   image.onerror = () => alert('No se pudo leer esa imagen.');
   image.src = url;
+});
+
+/* ---------- Varios tatuajes y eliminar ---------- */
+// Guarda todos los datos del tatuaje seleccionado
+function snapshot() {
+  return {
+    image: tattoo, canvas: tinted(), position: { ...position }, color,
+    size: Number(sizeInput.value), rotation: Number(rotationInput.value),
+    opacity: Number(opacityInput.value), followScale, followAngle
+  };
+}
+
+// Convierte un tatuaje guardado en el seleccionado
+function restore(t) {
+  tattoo = t.image;
+  tattoo.onload = draw;
+  position = { ...t.position };
+  sizeInput.value = t.size;
+  rotationInput.value = t.rotation;
+  opacityInput.value = t.opacity;
+  followScale = t.followScale;
+  followAngle = t.followAngle;
+  setColor(t.color); // también vuelve a dibujar
+}
+
+function isInside(t, x, y) {
+  const dx = x - t.position.x, dy = y - t.position.y;
+  const angle = -(t.rotation * Math.PI / 180 + t.followAngle);
+  const width = t.size * t.followScale;
+  const height = width * t.canvas.height / t.canvas.width;
+  return Math.abs(dx * Math.cos(angle) - dy * Math.sin(angle)) <= width / 2 &&
+         Math.abs(dx * Math.sin(angle) + dy * Math.cos(angle)) <= Math.max(height / 2, 20);
+}
+
+function selectAt(event) {
+  if (deleted || !position || !tattoo.naturalWidth) return;
+  const box = overlay.getBoundingClientRect();
+  const x = event.clientX - box.left, y = event.clientY - box.top;
+  const current = snapshot();
+  if (isInside(current, x, y)) return;
+  for (let i = others.length - 1; i >= 0; i--) {
+    if (isInside(others[i], x, y)) {
+      const chosen = others.splice(i, 1)[0];
+      others.push(current);
+      restore(chosen);
+      return;
+    }
+  }
+}
+
+document.getElementById('btnAdd').addEventListener('click', () => {
+  if (deleted || !position || !tattoo.naturalWidth) {
+    alert('Primero activa la cámara y coloca un tatuaje.');
+    return;
+  }
+  others.push(snapshot());
+  // copia nueva, un poco desplazada, lista para cambiarle el diseño
+  const copy = new Image();
+  copy.onload = draw;
+  copy.src = tattoo.src;
+  tattoo = copy;
+  position = { x: position.x + 40, y: position.y + 40 };
+});
+
+document.getElementById('btnDelete').addEventListener('click', () => {
+  if (deleted) return;
+  if (others.length) restore(others.pop());
+  else { deleted = true; draw(); }
 });
