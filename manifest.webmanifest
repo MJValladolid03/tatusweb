@@ -1,6 +1,6 @@
 {
-  "name": "INKTRY",
-  "short_name": "INKTRY",
+  "name": "TatusWeb",
+  "short_name": "TatusWeb",
   "description": "Simulador virtual de tatuajes",
   "lang": "es",
   "start_url": "./index.html",

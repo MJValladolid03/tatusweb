@@ -219,7 +219,7 @@ function takePhoto() {
   imgAfter.src = canvas.toDataURL('image/jpeg', 0.92);
 
   canvas.toBlob(blob => {
-    photo = new File([blob], 'inktry.jpg', { type: 'image/jpeg' });
+    photo = new File([blob], 'tatusweb.jpg', { type: 'image/jpeg' });
     btnShare.hidden = !(navigator.canShare && navigator.canShare({ files: [photo] }));
     compare.value = 50;
     updateCompare();
